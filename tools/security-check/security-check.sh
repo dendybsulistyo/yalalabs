@@ -159,8 +159,13 @@ cmd_code(){
 }
 
 # ---------------------------------------------------------------- live
+portopen(){ # timeout koneksi 3 dtk, jalan di macOS & Linux
+  if [ "$(uname)" = Darwin ]; then nc -z -G 3 "$1" "$2" >/dev/null 2>&1
+  else timeout 4 bash -c "echo >/dev/tcp/$1/$2" >/dev/null 2>&1; fi
+}
 req(){ # req METHOD URL [extra curl args]  → prints "status" ; body ke $BODY, header ke $HDR
-  REQ=$((REQ+1)); [ $REQ -gt $MAX_REQ ] && { echo "Batas $MAX_REQ request tercapai, berhenti."; exit 3; }
+  REQ=$(( $(cat "$CNT") + 1 )); echo $REQ > "$CNT"   # file: tetap terhitung walau dipanggil di $(...)
+  if [ $REQ -gt $MAX_REQ ]; then echo "Batas $MAX_REQ request tercapai, berhenti." >&2; kill -TERM $$; exit 3; fi
   sleep 0.4
   local m="$1" u="$2"; shift 2
   curl -sS -k -m 10 -o "$BODY" -D "$HDR" -w '%{http_code}' -X "$m" -A "ksg-security-check/1.0 (self-audit)" "$@" "$u" 2>/dev/null || echo 000
@@ -171,7 +176,7 @@ cmd_live(){
   local tok; tok=$(awk -v h="$host" '$1==h{print $2}' "$CONF" 2>/dev/null)
   [ -z "$tok" ] && { echo "Ditolak: $host tidak ada di targets.conf. Jalankan: $0 init $host"; log "live DENIED $host (not registered)"; exit 4; }
 
-  BODY=$(mktemp); HDR=$(mktemp); trap 'rm -f "$BODY" "$HDR"' EXIT
+  BODY=$(mktemp); HDR=$(mktemp); CNT=$(mktemp); echo 0 > "$CNT"; trap 'rm -f "$BODY" "$HDR" "$CNT"' EXIT
   local base="https://$host"
   local s; s=$(req GET "$base/.well-known/ksg-security-check.txt")
   if [ "$s" = 000 ]; then base="http://$host"; s=$(req GET "$base/.well-known/ksg-security-check.txt"); fi
@@ -245,11 +250,11 @@ cmd_live(){
   local ip; ip="$host"
   local port open=""
   for port in 3306 5432 6379 27017 9200 11211; do
-    nc -z -w 3 "$ip" $port >/dev/null 2>&1 && open="$open $port"
+    portopen "$ip" $port && open="$open $port"
   done
   [ -n "$open" ] && fail "Port database/cache terbuka ke luar:$open" "ufw deny; bind ke 127.0.0.1" || pass "Port DB/cache (3306 5432 6379 27017 9200 11211) tertutup"
 
-  echo "  (total request: $REQ)"
+  REQ=$(cat "$CNT"); echo "  (total request: $REQ dari batas $MAX_REQ)"
   log "live END $host requests=$REQ"
   summary
 }
